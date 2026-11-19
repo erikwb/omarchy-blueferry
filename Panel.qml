@@ -121,7 +121,8 @@ Panel {
       root.close()
       return
     }
-    var args = ["/usr/bin/blueferry-quickshell"]
+    // Own app id so Hyprland shows the BlueFerry icon instead of Quickshell's.
+    var args = ["env", "QS_APP_ID=io.weirdware.BlueFerry.Quickshell", "/usr/bin/blueferry-quickshell"]
     if (thread && thread.key)
       args = args.concat(["--thread", String(thread.key)])
     Quickshell.execDetached(args)
