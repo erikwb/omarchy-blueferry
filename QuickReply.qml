@@ -3,13 +3,14 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 ColumnLayout {
   id: root
   required property ReplyController controller
-  property color foreground: Color.foreground
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.popups.text
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   readonly property Item focusTarget: replyField
 
@@ -25,7 +26,7 @@ ColumnLayout {
     visible: text !== ""
     text: root.controller.blockedReason
     textFormat: Text.PlainText
-    color: Qt.darker(root.foreground, 1.55)
+    color: Qt.alpha(root.foreground, 0.76)
     font.family: root.fontFamily
     font.pixelSize: Style.font.bodySmall
     wrapMode: Text.Wrap
@@ -42,7 +43,8 @@ ColumnLayout {
       Layout.minimumWidth: 0
       foreground: root.foreground
       font.family: root.fontFamily
-      placeholderText: "Write a reply…"
+      placeholderText: "Reply…"
+      placeholderTextColor: Qt.alpha(root.foreground, 0.62)
       Accessible.name: "Reply message"
       text: root.controller.text
       readOnly: root.controller.sendingThisThread
@@ -57,13 +59,15 @@ ColumnLayout {
     Button {
       id: sendButton
       objectName: "sendButton"
+      Layout.fillHeight: true
       text: root.controller.sendingThisThread ? "Sending…" : "Send"
       foreground: root.foreground
       fontFamily: root.fontFamily
       bordered: true
       focusable: true
       enabled: root.controller.canSend
-      opacity: enabled ? 1 : 0.5
+      active: enabled
+      opacity: enabled ? 1 : 0.6
       onClicked: root.controller.send()
       KeyNavigation.tab: replyField
       KeyNavigation.backtab: replyField

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "io.weirdware.blueferry",
+  "id": "io.github.erikwb.blueferry",
   "name": "BlueFerry",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "author": "Erik Bourget",
   "license": "GPL-2.0-only",
-  "description": "Send and receive iMessage and SMS through your iPhone",
+  "description": "Read and reply to iMessage and SMS conversations from the bar through your iPhone over Bluetooth.",
   "kinds": ["bar-widget"],
   "entryPoints": {"barWidget": "Panel.qml"},
   "barWidget": {

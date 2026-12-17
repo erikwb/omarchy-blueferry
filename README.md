@@ -1,44 +1,81 @@
-# BlueFerry for Omarchy Quattro
+# BlueFerry for Omarchy
 
-This is the native Omarchy panel for
-[BlueFerry](https://github.com/erikwb/blueferry). It allows you to send and
-receive iMessages over Bluetooth while paired to your iPhone with no special
-software running on your phone, no proxies, and no cloud tricks. 
+Read and reply to iMessage and SMS conversations from the Omarchy bar.
+[BlueFerry](https://github.com/erikwb/blueferry) connects to your iPhone
+over Bluetooth. You don’t need an app on the phone or a cloud relay.
 
-This widget shows connection health and unread conversations in the bar popup.
-Write directly in the reply field beneath each unread conversation, then
-press Enter or click Send. Press Escape to leave the field; drafts stay
-available until sent or the shell restarts. Click a conversation's name or
-preview to open it in the full client, which also handles pairing and preferences.
+<img src="preview.png" width="360" alt="BlueFerry showing iPhone battery, connection status and quick replies to two fictional conversations">
 
-Group replies use the members saved in BlueFerry. If a group's members need
-review, open it in the full client before replying. Failed sends keep your
-draft, and replies are never automatically retried.
+## Install
 
-![BlueFerry for Omarchy Quattro](preview.png)
+Use Omarchy Quattro 4.5 or 4.6 with Quickshell, Bluetooth and an iPhone.
+Install matching versions of **blueferry-backend** and **blueferry-quickshell**
+(0.8.0 or newer) from the [BlueFerry releases](https://github.com/erikwb/blueferry/releases/latest).
+Follow the [Arch installation guide](https://github.com/erikwb/blueferry#install)
+using the Quickshell client package. The widget can open the guide if the
+packages are missing. It never downloads or installs them.
 
-Install it through Omarchy:
+**Upgrading from the original listing?** Omarchy retired the old plugin ID.
+Save any unsent drafts and run `omarchy plugin remove io.weirdware.blueferry`
+before installing this version. Your BlueFerry pairing and messages stay in place.
+Update any custom IPC shortcuts to use `io.github.erikwb.blueferry`.
+
+Add the widget, review its code, then enable it on the right side of the bar.
 
 ```bash
 omarchy plugin add https://github.com/erikwb/omarchy-blueferry.git
+omarchy plugin enable io.github.erikwb.blueferry --section right
 ```
 
-Omarchy adds third-party plugins disabled. Review it, then enable BlueFerry
-from **Setup › Plugins** and place it on the bar.
+Click the phone icon and choose **Pair iPhone** to get started. If your phone
+is already paired with BlueFerry, the widget picks it up automatically.
 
-Remove it with:
+## Use the widget
+
+- The bar shows a speech bubble when there are unread conversations. The count
+  covers the first 50 conversations returned by BlueFerry. On vertical bars,
+  hover over the icon to see the count.
+- The popup shows up to five unread conversations. Click a name or preview
+  to open that thread in the full client. **Open BlueFerry** takes you to
+  the full inbox and settings.
+- Type below a conversation and press **Enter** or click **Send**. From the
+  panel, use **↑/↓** or **K/J** to move and **Enter** to start a reply.
+  **Esc** leaves the editor and a second **Esc** closes the popup.
+- A check means a Bluetooth service is connected. A dash means it’s unavailable.
+  Battery appears when the phone reports a level. A tilde marks an estimate
+  from the hands-free profile.
+
+Group replies use saved members. If membership changes, review the group in
+BlueFerry before replying. A failed send keeps your draft and never retries
+automatically. Drafts live in memory until sent or the widget unloads.
+
+## Data and permissions
+
+Like other Omarchy plugins, the widget runs in the shell without a sandbox.
+It checks for the local BlueFerry executables, reads pairing status and uses
+`blueferry-quickshell-bridge` for connection details, conversation history
+and sending replies. Names and message previews are visible in the popup.
+The widget makes no direct network requests. Only choosing **Installation
+guide** opens a website in your browser.
+
+## Remove
 
 ```bash
-omarchy plugin remove io.weirdware.blueferry
+omarchy plugin remove io.github.erikwb.blueferry
 ```
 
-The widget expects `blueferry-backend` and `blueferry-quickshell` 0.8.0 or
-newer. If they are missing, clicking it opens a terminal with the source-build
-commands; it does not run them for you.
+This removes the bar widget. The BlueFerry packages and data are managed
+separately.
 
-Run the reply tests with `python -m pytest -q tests` (requires pytest and
-PySide6). On Omarchy, the UI test also uses Quickshell and bubblewrap to test
-the native controls in isolation with a fake backend. It cannot send messages
-or access the running desktop.
+## Development
+
+Run `omarchy plugin validate .` and `python -m pytest -q tests` with pytest
+and PySide6 installed. The UI test also needs Quickshell, bubblewrap and
+Omarchy’s shell files. Set `OMARCHY_SHELL` to the directory containing
+`Commons` and `Ui` if it differs from `/usr/share/omarchy/shell`.
+
+The test renders the real controls offscreen with a fake backend and saves
+`artifacts/widget.png` in pytest’s temporary test directory. The screenshot
+uses the MesloLGS Nerd Font Mono family and fictional messages.
 
 Licensed under [GPL version 2 only](LICENSE).

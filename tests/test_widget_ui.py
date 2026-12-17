@@ -1,6 +1,7 @@
 """Run the Omarchy controls in a desktop-free Quickshell sandbox."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OMARCHY = Path("/usr/share/omarchy/shell")
+OMARCHY = Path(os.environ.get("OMARCHY_SHELL", "/usr/share/omarchy/shell"))
 
 
 def test_reply_keyboard_and_draft_bindings(tmp_path):
@@ -21,7 +22,12 @@ def test_reply_keyboard_and_draft_bindings(tmp_path):
     # The offscreen platform has no layer-shell surfaces. Replace only that
     # window wrapper; the panel, input, buttons, and key dispatcher stay real.
     (tmp_path / "Ui/KeyboardPanel.qml").write_text('''import QtQuick
-Item {
+import qs.Commons as Commons
+import qs.Commons
+import qs.Ui
+
+BorderSurface {
+  id: card
   required property Item anchorItem
   required property QtObject bar
   property var owner
@@ -29,11 +35,25 @@ Item {
   property Item focusTarget
   property int contentWidth: 360
   property int contentHeight: 500
+  y: 40
   width: contentWidth
   height: contentHeight
+  padding: Style.spacing.popupPadding
+  color: Commons.Color.popups.background
+  borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Style.space(2))
+  radius: Style.cornerRadius
+  default property alias contentItem: holder.children
+  property Item contentHolder: Item {
+    id: holder
+    parent: card
+    x: card.contentLeftInset
+    y: card.contentTopInset
+    width: card.width - x - card.contentRightInset
+    height: card.height - y - card.contentBottomInset
+  }
   visible: open
   function fittedContentWidth(value) { return value }
-  function fittedContentHeight(value, cap) { return Math.min(value, cap) }
+  function fittedContentHeight(value, cap) { return Math.min(value + contentTopInset + contentBottomInset, cap) }
   onOpenChanged: if (open && focusTarget) Qt.callLater(function() { focusTarget.forceActiveFocus() })
 }
 ''')
@@ -56,14 +76,15 @@ for line in sys.stdin:
     request = json.loads(line)
     method = request["method"]
     if method == "status":
-        result = {"daemon": True, "map": True, "pbap": True,
+        result = {"daemon": True, "map": True, "pbap": True, "ancs": True,
+                  "phone_battery_level": 84,
                   "connectivity_detail": "Messages and contacts are connected"}
     elif method == "threads":
-        result = [{"key": "alice", "name": "Alice", "reply_ready": True,
+        result = [{"key": "alice", "name": "Alice Morgan", "inbox_timestamp": "9:42 AM", "reply_ready": True,
                    "is_group": False, "unread": True, "starred": True,
-                   "messages": [{"body": "Ready when you are", "outgoing": False}]},
-                  {"key": "bob", "name": "Bob", "unread": True, "reply_ready": True,
-                   "is_group": False, "messages": [{"body": "Coffee later?", "outgoing": False}]},
+                   "messages": [{"body": "By the ferry. See you in ten?", "outgoing": False}]},
+                  {"key": "bob", "name": "Ben Rivera", "inbox_timestamp": "9:36 AM", "unread": True, "reply_ready": True,
+                   "is_group": False, "messages": [{"body": "Coffee at the usual spot tomorrow?", "outgoing": False}]},
                   {"key": "charlie", "name": "Charlie", "unread": False, "messages": []}]
     elif method == "send_to_thread":
         assert request["args"] == {"thread_key": "alice", "body": "h",
@@ -80,6 +101,7 @@ import QtQuick.Window
 import QtTest
 import Quickshell
 import qs.Ui
+import qs.Commons as Commons
 import "." as Plugin
 
 ShellRoot {
@@ -103,8 +125,26 @@ ShellRoot {
   }
   Window {
     id: window
-    width: 360; height: 600; visible: true; color: "#101315"
-    Plugin.Panel { id: widget }
+    width: 400; height: 600; visible: true; color: "#101315"
+    Component.onCompleted: {
+      Commons.Style.fontFamily = "MesloLGS Nerd Font Mono"
+      Commons.Color.background = "#1e1e2e"
+      Commons.Color.foreground = "#cdd6f4"
+      Commons.Color.accent = "#89b4fa"
+    }
+    Plugin.Panel {
+      id: widget
+      bar: QtObject {
+        property bool vertical: false
+        property bool foregroundAnimationEnabled: false
+        property int barSize: 28
+        property color barForeground: "#ffffff"
+        property color urgent: "#ff0000"
+        property string fontFamily: Commons.Style.font.family
+        function hideTooltip(target) {}
+        function showTooltip(target, text) {}
+      }
+    }
     PanelKeyCatcher {
       anchors.fill: parent
       blocked: controller.threadKey !== ""
@@ -215,7 +255,13 @@ ShellRoot {
           tryCompare(field, "activeFocus", true)
           compare(field.text, "See you soon!")
           wait(100)
-          grabImage(window.contentItem).save("/artifacts/widget.png")
+          var popup = findChild(widget, "blueferryPopup")
+          verify(popup.visible)
+          var saved = false
+          popup.grabToImage(function(result) {
+            saved = result.saveToFile("/artifacts/widget.png")
+          })
+          tryVerify(() => saved)
           var header = findChild(row, "threadHeader")
           mouseClick(header, header.width / 2, header.height / 2)
           compare(widget.opened, false)
@@ -229,6 +275,78 @@ ShellRoot {
           compare(widget.opened, false)
           widget.close()
           reply.visible = true
+        }
+        function test_panel_inbox_and_status() {
+          reply.visible = false
+          widget.open()
+          wait(100)
+          tryCompare(widget, "connected", true)
+          tryCompare(widget, "threadsRequestId", 0)
+          compare(widget.battery, "84%")
+          var button = findChild(widget, "barButton")
+          compare(button.labelText, "2")
+          widget.bar.vertical = true
+          compare(button.labelText, "")
+          compare(button.implicitWidth, widget.bar.barSize)
+          verify(button.tooltipText.includes("2 unread"))
+          widget.bar.vertical = false
+          compare(widget.foreground, Commons.Color.foreground)
+          var original = Commons.Color.foreground
+          Commons.Color.foreground = "#24273a"
+          compare(widget.foreground, Commons.Color.foreground)
+          Commons.Color.foreground = original
+          var detail = findChild(widget, "connectionDetail")
+          verify(!detail.visible)
+          widget.connected = false
+          widget.statusMessage = "<b>Reconnect</b>"
+          verify(detail.visible)
+          compare(detail.textFormat, Text.PlainText)
+          compare(detail.text, "<b>Reconnect</b>")
+          compare(widget.battery, "")
+          widget.threads = []
+          compare(widget.inboxHint, "")
+          widget.connected = true
+          compare(widget.inboxHint, "No recent unread conversations")
+          compare(button.labelText, "")
+          widget.threadsFailed = true
+          verify(widget.inboxHint.includes("Couldn’t load"))
+          widget.threadsFailed = false
+          widget.configured = false
+          verify(widget.inboxHint.includes("Pair"))
+          widget.componentsInstalled = false
+          verify(widget.inboxHint.includes("Install"))
+          widget.close()
+          widget.refresh()
+          tryCompare(widget, "configured", true)
+          tryCompare(widget, "connected", true)
+        }
+        function test_panel_keyboard_scrolls_to_selection() {
+          reply.visible = false
+          widget.open()
+          wait(100)
+          tryCompare(widget, "threadsRequestId", 0)
+          var threads = []
+          for (var i = 0; i < 7; i++) {
+            threads.push({ key: "long" + i, unread: true, name: "Long name ".repeat(20),
+              reply_ready: true, messages: [{body: "Long message ".repeat(100)}] })
+          }
+          widget.threads = threads
+          wait(100)
+          compare(widget.recentThreads.length, 5)
+          compare(findChild(widget, "barButton").labelText, "7")
+          var viewport = findChild(widget, "viewport")
+          verify(viewport.contentHeight > viewport.height)
+          for (var j = 0; j < 5; j++) keyClick(Qt.Key_Down)
+          compare(widget.rowIndex, 5)
+          var footer = findChild(widget, "openRow")
+          verify(footer.mapToItem(viewport, 0, footer.height).y <= viewport.height + 1)
+          keyClick(Qt.Key_Up)
+          keyClick(Qt.Key_Return)
+          var lastRow = findChild(widget, "threadRow:long4")
+          tryCompare(findChild(lastRow, "replyField"), "activeFocus", true)
+          verify(lastRow.mapToItem(viewport, 0, lastRow.height).y <= viewport.height + 1)
+          keyClick(Qt.Key_Escape)
+          widget.close()
         }
         function test_panel_refresh_keeps_editors_drafts_and_focus() {
           reply.visible = false
@@ -309,6 +427,10 @@ ShellRoot {
         "--tmpfs", "/tmp", "--dir", "/run", "--dir", "/home/test",
         "--ro-bind", str(tmp_path), "/config",
         "--bind", str(tmp_path / "artifacts"), "/artifacts",
+        "--tmpfs", "/usr/bin",
+        "--ro-bind", "/usr/bin/sh", "/usr/bin/sh",
+        "--ro-bind", "/usr/bin/python", "/usr/bin/python",
+        "--ro-bind", shutil.which("quickshell"), "/usr/bin/quickshell",
         "--ro-bind", str(tmp_path / "blueferry-cli"), "/usr/bin/blueferry",
         "--ro-bind", str(tmp_path / "client-helper"), "/usr/bin/blueferry-quickshell",
         "--ro-bind", str(tmp_path / "bridge-helper"), "/usr/bin/blueferry-quickshell-bridge",
@@ -320,6 +442,7 @@ ShellRoot {
         "--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/no-bus",
         "--setenv", "DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/no-bus",
         "--setenv", "QT_QPA_PLATFORM", "offscreen",
+        "--setenv", "QT_SCALE_FACTOR", "2",
         "--setenv", "QT_QUICK_BACKEND", "software",
         "--unsetenv", "QT_QPA_PLATFORMTHEME", "--unsetenv", "QT_STYLE_OVERRIDE",
         "--unsetenv", "WAYLAND_DISPLAY", "--unsetenv", "DISPLAY",
@@ -329,7 +452,7 @@ ShellRoot {
     result = subprocess.run(command, text=True, capture_output=True, timeout=30, check=False)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "WIDGET_TEST_RESULTS 10 0" in output, output
+    assert "WIDGET_TEST_RESULTS 12 0" in output, output
     assert "FAIL!" not in output, output
     assert "ReferenceError" not in output, output
     assert "TypeError" not in output, output
