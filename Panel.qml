@@ -5,12 +5,13 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
   id: root
-  moduleName: "io.weirdware.blueferry"
-  ipcTarget: "io.weirdware.blueferry"
+  moduleName: "io.github.erikwb.blueferry"
+  ipcTarget: moduleName
   manageIpc: false
 
   property bool componentsInstalled: false
@@ -18,6 +19,8 @@ Panel {
   property bool connected: false
   property var backendStatus: ({})
   property var threads: []
+  property bool threadsLoaded: false
+  property bool threadsFailed: false
   property string statusMessage: ""
   property bool statusMessageIsError: false
   property bool cursorActive: false
@@ -28,21 +31,30 @@ Panel {
   property var replyControllers: ({})
   property Item activeReplyRow: null
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color dim: Qt.darker(foreground, 1.55)
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: Commons.Color.popups.text
+  readonly property color dim: Qt.alpha(foreground, 0.76)
+  readonly property color urgent: Commons.Color.urgent
+  readonly property color accent: Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string summary: !componentsInstalled ? "Not installed"
     : !configured ? "Setup required"
+    : statusMessageIsError ? "Unavailable"
     : backendStatus.initializing === true ? "Starting"
     : connected ? "Connected" : "Reconnecting"
-  readonly property var recentThreads: {
-    var unread = []
-    for (var index = 0; index < threads.length; ++index) {
-      if (threadIsUnread(threads[index])) unread.push(threads[index])
-      if (unread.length >= 5) break
-    }
-    return unread
+  readonly property string battery: {
+    const level = backendStatus.phone_battery_level
+    if (!connected || typeof level !== "number" || level < 0 || level > 100) return ""
+    return (backendStatus.phone_battery_source === "hfp" ? "~" : "") + Math.round(level) + "%"
+  }
+  readonly property var unreadThreads: componentsInstalled && configured
+    ? threads.filter(thread => threadIsUnread(thread)) : []
+  readonly property var recentThreads: unreadThreads.slice(0, 5)
+  readonly property string inboxHint: {
+    if (!componentsInstalled) return "Install the BlueFerry backend and Quickshell client to connect your iPhone."
+    if (!configured) return "Pair your iPhone over Bluetooth to read and reply to messages here."
+    if (threadsFailed) return "Couldn’t load conversations. Open BlueFerry to check the connection."
+    if (!connected || recentThreads.length) return ""
+    return threadsLoaded ? "No recent unread conversations" : "Checking for messages…"
   }
 
   // Refresh row data without replacing the editors or their keyboard focus.
@@ -51,6 +63,7 @@ Panel {
 
   function syncUnreadRows() {
     if (!recentThreads || !unreadModel) return
+    rowIndex = Math.min(rowIndex, recentThreads.length)
     if (activeReplyRow && !recentThreads.some(thread => thread.key === activeReplyRow.thread.key))
       closeReply()
     for (var index = 0; index < recentThreads.length; ++index) {
@@ -104,7 +117,8 @@ Panel {
 
   function openClient(thread) {
     if (!componentsInstalled) {
-      showInstallInstructions()
+      Qt.openUrlExternally("https://github.com/erikwb/blueferry#install")
+      root.close()
       return
     }
     var args = ["/usr/bin/blueferry-quickshell"]
@@ -129,24 +143,11 @@ Panel {
     keyCatcher.forceActiveFocus()
   }
 
-  function showReplyRow(row) {
+  function scrollToRow(row) {
     var top = row.mapToItem(column, 0, 0).y
     var bottom = top + row.height
     var offset = Math.min(top, Math.max(viewport.contentY, bottom - viewport.height))
     viewport.contentY = Math.max(0, Math.min(offset, viewport.contentHeight - viewport.height))
-  }
-
-  function showInstallInstructions() {
-    var command = "cd \"$HOME\"; printf '%s\\n' '' "
-      + "'BlueFerry is not installed yet.' '' "
-      + "'Install it from its source repository:' '' "
-      + "'  mkdir -p ~/src' "
-      + "'  git clone https://github.com/erikwb/blueferry.git ~/src/blueferry' "
-      + "'  cd ~/src/blueferry' "
-      + "'  ./build.sh -si' '' "
-      + "'After installation, open this panel again to pair the iPhone.' ''; "
-      + "exec \"${SHELL:-/bin/bash}\""
-    Quickshell.execDetached(["xdg-terminal-exec", "bash", "-lc", command])
   }
 
   function threadIsUnread(thread) {
@@ -173,7 +174,7 @@ Panel {
   function previewTimestamp(thread) {
     if (!thread || !thread.messages || thread.messages.length === 0) return ""
     var message = thread.messages[thread.messages.length - 1]
-    return String(message.display_timestamp || "")
+    return String(thread.inbox_timestamp || message.display_timestamp || "")
   }
 
   implicitWidth: button.implicitWidth
@@ -182,6 +183,7 @@ Panel {
   onOpenedChanged: if (root.opened) {
     cursorActive = false
     rowIndex = 0
+    if (!activeReplyRow) viewport.contentY = 0
     refresh()
     Qt.callLater(function() {
       if (activeReplyRow) activeReplyRow.focusEditor()
@@ -199,6 +201,14 @@ Panel {
         var wasInstalled = root.componentsInstalled
         root.componentsInstalled = String(text).trim() === "ready"
         if (root.componentsInstalled && !wasInstalled) Qt.callLater(root.refresh)
+        if (!root.componentsInstalled && wasInstalled) {
+          root.connected = false
+          root.configured = false
+          root.threads = []
+          root.threadsLoaded = false
+          root.threadsFailed = false
+          root.statusRequestId = root.threadsRequestId = 0
+        }
       }
     }
   }
@@ -272,9 +282,10 @@ Panel {
         root.threadsRequestId = 0
         try {
           var parsedThreads = JSON.parse(resultJson)
-          root.threads = Array.isArray(parsedThreads) ? parsedThreads : []
-        } catch (error) { root.threads = [] }
-        root.rowIndex = Math.max(0, Math.min(root.rowIndex, root.recentThreads.length))
+        } catch (error) { parsedThreads = null }
+        root.threadsFailed = !Array.isArray(parsedThreads)
+        root.threads = root.threadsFailed ? [] : parsedThreads
+        root.threadsLoaded = true
       }
     }
 
@@ -293,6 +304,7 @@ Panel {
       if (method === "threads" || method === "") {
         if (method === "" || requestId === root.threadsRequestId)
           root.threadsRequestId = 0
+        root.threadsFailed = true
         root.threads = []
       }
     }
@@ -304,7 +316,9 @@ Panel {
   }
 
   Timer {
-    interval: 5000
+    // The bridge pushes changes. Keep a slow fallback while healthy,
+    // and detect setup or recovery more quickly when offline.
+    interval: root.connected && root.configured && !root.threadsFailed ? 60000 : 5000
     running: true
     repeat: true
     triggeredOnStart: true
@@ -322,19 +336,30 @@ Panel {
 
   BarIconButton {
     id: button
+    objectName: "barButton"
     anchors.fill: parent
     bar: root.bar
-    text: "󰏲"
-    dimmed: !root.connected
-    tooltipText: "iPhone: " + root.summary
-    onPressed: {
-      if (root.componentsInstalled) root.toggle()
-      else root.showInstallInstructions()
+    text: root.unreadThreads.length ? "󰍩" : "󰏲"
+    // Vertical bars only have room for the glyph. Quattro 4.5 needs
+    // the label width included explicitly in the horizontal slot.
+    labelText: !vertical && root.unreadThreads.length ? String(root.unreadThreads.length) : ""
+    fixedWidth: vertical ? -1 : slotSize + (labelText ? countMetrics.advanceWidth + Style.space(6) : 0)
+    TextMetrics {
+      id: countMetrics
+      font.family: button.fontFamily
+      font.pixelSize: button.fontSize
+      text: button.labelText
     }
+    dimmed: !root.connected
+    tooltipText: "BlueFerry · " + root.summary
+      + (root.unreadThreads.length ? " · " + root.unreadThreads.length + " unread" : "")
+    Accessible.name: tooltipText
+    onPressed: root.toggle()
   }
 
   KeyboardPanel {
     id: panel
+    objectName: "blueferryPopup"
     anchorItem: button
     owner: root
     bar: root.bar
@@ -351,6 +376,7 @@ Panel {
         root.cursorActive = true
         root.cursorFromMouse = false
         root.rowIndex = Math.max(0, Math.min(root.recentThreads.length, root.rowIndex + dy))
+        root.scrollToRow(unreadRows.itemAt(root.rowIndex) || openRow)
       }
       onActivateRequested: {
         if (root.rowIndex < root.recentThreads.length)
@@ -363,6 +389,7 @@ Panel {
 
       Flickable {
         id: viewport
+        objectName: "viewport"
         anchors.fill: parent
         contentWidth: width
         contentHeight: column.implicitHeight
@@ -375,45 +402,90 @@ Panel {
           width: parent.width
           spacing: Style.space(12)
 
-          PanelHero {
+          RowLayout {
             width: parent.width
-            title: "iPhone"
-            meta: root.summary.toUpperCase()
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconOpacity: root.connected ? 1.0 : 0.5
-            iconComponent: Component {
+            spacing: Style.space(10)
+
+            Text {
+              text: "󰏲"
+              color: root.connected ? root.accent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(2)
+
               Text {
-                text: "󰏲"
+                Layout.fillWidth: true
+                text: "BlueFerry"
                 color: root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.display
+                font.pixelSize: Style.font.title
+                font.bold: true
+                elide: Text.ElideRight
               }
+
+              Text {
+                Layout.fillWidth: true
+                text: root.componentsInstalled ? "iPhone · " + root.summary : "Installation required"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideRight
+              }
+            }
+
+            Text {
+              visible: root.battery !== ""
+              text: "Battery " + root.battery
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+
+          RowLayout {
+            visible: root.configured && root.backendStatus.daemon === true && !root.statusMessageIsError
+            width: parent.width
+            spacing: Style.space(4)
+            ServiceStatus { label: "Messages"; available: root.backendStatus.map === true }
+            ServiceStatus {
+              label: "Contacts"
+              available: root.backendStatus.pbap === true
+              horizontalAlignment: Text.AlignHCenter
+            }
+            ServiceStatus {
+              label: "Notifications"
+              available: root.backendStatus.ancs === true
+              horizontalAlignment: Text.AlignRight
             }
           }
 
           Text {
-            visible: root.statusMessage !== ""
+            objectName: "connectionDetail"
+            visible: root.configured && text !== "" && (!root.connected || root.statusMessageIsError)
             width: parent.width
             text: root.statusMessage
+            textFormat: Text.PlainText
             color: root.statusMessageIsError ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
           }
 
-          Column {
-            visible: root.configured
+          PanelSeparator { foreground: root.foreground }
+
+          Text {
+            visible: text !== ""
             width: parent.width
-            spacing: Style.spacing.labelGap
-            InfoPair { label: "Messages"; value: root.backendStatus.map ? "Connected" : "Unavailable" }
-            InfoPair { label: "Contacts"; value: root.backendStatus.pbap ? "Connected" : "Unavailable" }
-            InfoPair { label: "Notifications"; value: root.backendStatus.ancs ? "Connected" : "Unavailable" }
-          }
-
-          PanelSeparator {
-            visible: root.configured
-            foreground: root.foreground
+            text: root.inboxHint
+            textFormat: Text.PlainText
+            color: root.threadsFailed && root.configured ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            wrapMode: Text.Wrap
           }
 
           Column {
@@ -422,9 +494,13 @@ Panel {
             spacing: Style.space(8)
 
             PanelSectionHeader {
-              text: "UNREAD"
+              text: root.unreadThreads.length > root.recentThreads.length
+                ? "UNREAD · 5 OF " + root.unreadThreads.length
+                : "UNREAD · " + root.unreadThreads.length
               foreground: root.foreground
+              color: root.dim
               fontFamily: root.fontFamily
+              font.letterSpacing: 1
             }
 
             Repeater {
@@ -438,8 +514,14 @@ Panel {
             }
           }
 
+          PanelSeparator {
+            visible: root.recentThreads.length > 0
+            foreground: root.foreground
+          }
+
           CursorSurface {
             id: openRow
+            objectName: "openRow"
             width: parent.width
             implicitHeight: openText.implicitHeight + Style.spacing.rowPaddingX
             hasCursor: root.cursorActive && root.rowIndex === root.recentThreads.length
@@ -452,8 +534,10 @@ Panel {
               anchors.verticalCenter: parent.verticalCenter
               anchors.leftMargin: Style.space(10)
               anchors.rightMargin: Style.space(10)
-              text: root.configured ? "Open messages and settings  →" : "Set up iPhone  →"
-              color: root.foreground
+              text: !root.componentsInstalled ? "Installation guide  ↗"
+                : root.configured ? "Open BlueFerry  →" : "Pair iPhone  →"
+              elide: Text.ElideRight
+              color: root.accent
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
             }
@@ -489,23 +573,23 @@ Panel {
     onActiveFocusChanged: if (activeFocus) {
       root.activeReplyRow = row
       root.rowIndex = cursorIndex
-      Qt.callLater(function() { root.showReplyRow(row) })
+      Qt.callLater(function() { root.scrollToRow(row) })
     }
 
     function focusEditor() {
       inlineReply.focusEditor()
-      root.showReplyRow(row)
+      root.scrollToRow(row)
     }
 
     Column {
       id: content
       width: parent.width
-      spacing: Style.space(6)
+      spacing: Style.space(2)
 
       CursorSurface {
         objectName: "threadHeader"
         width: parent.width
-        implicitHeight: heading.implicitHeight + Style.spacing.rowPaddingX
+        implicitHeight: heading.implicitHeight + Style.space(10)
         hasCursor: root.cursorActive && root.rowIndex === row.cursorIndex
         foreground: root.foreground
 
@@ -532,54 +616,80 @@ Panel {
           anchors.rightMargin: Style.space(10)
           spacing: Style.space(8)
 
-          Text {
-            text: row.thread.is_group ? "󰡉" : "󰏲"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.icon
+          Rectangle {
+            implicitWidth: Style.space(32)
+            implicitHeight: implicitWidth
+            radius: width / 2
+            color: Qt.alpha(root.accent, 0.15)
+
+            Text {
+              anchors.centerIn: parent
+              text: row.thread.is_group ? "󰡉"
+                : Array.from(String(row.thread.name || "").trim().toUpperCase())[0] || "?"
+              textFormat: Text.PlainText
+              color: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.icon
+              font.bold: true
+            }
           }
 
           ColumnLayout {
             Layout.fillWidth: true
-            spacing: Style.space(1)
-            Text {
+            Layout.minimumWidth: 0
+            spacing: Style.space(2)
+
+            RowLayout {
               Layout.fillWidth: true
-              text: row.thread.name || ""
-              textFormat: Text.PlainText
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              font.bold: true
-              elide: Text.ElideRight
+              spacing: Style.space(6)
+
+              Text {
+                visible: root.threadIsStarred(row.thread)
+                text: "★"
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                Accessible.name: "Starred"
+              }
+
+              Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: row.thread.name || "Unknown sender"
+                textFormat: Text.PlainText
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+                maximumLineCount: 1
+                elide: Text.ElideRight
+              }
+
+              Text {
+                visible: text !== ""
+                Layout.maximumWidth: heading.width * 0.4
+                text: root.previewTimestamp(row.thread)
+                textFormat: Text.PlainText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                maximumLineCount: 1
+                elide: Text.ElideRight
+              }
             }
+
             Text {
               Layout.fillWidth: true
+              Layout.minimumWidth: 0
               text: root.preview(row.thread)
               textFormat: Text.PlainText
               color: root.dim
               font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
+              maximumLineCount: 2
               elide: Text.ElideRight
             }
-            Text {
-              Layout.fillWidth: true
-              visible: text !== ""
-              text: root.previewTimestamp(row.thread)
-              textFormat: Text.PlainText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-            }
-          }
-
-          Text {
-            visible: root.threadIsStarred(row.thread)
-            text: "★"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            Accessible.name: "Starred"
           }
         }
       }
@@ -598,24 +708,16 @@ Panel {
     }
   }
 
-  component InfoPair: Row {
-    property string label: ""
-    property string value: ""
-    width: parent.width
-    spacing: Style.space(8)
-
-    Text {
-      text: parent.label
-      color: root.dim
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
-    Item { width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2); height: 1 }
-    Text {
-      text: parent.value
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
+  component ServiceStatus: Text {
+    required property string label
+    required property bool available
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    text: (available ? "✓ " : "– ") + label
+    Accessible.name: label + (available ? " connected" : " unavailable")
+    color: available ? root.foreground : root.dim
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.bodySmall
+    elide: Text.ElideRight
   }
 }
